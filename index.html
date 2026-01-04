@@ -1,0 +1,357 @@
+import os
+import logging
+from datetime import datetime
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes, MessageHandler, filters
+import requests
+
+# Configure logging
+logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# In-memory storage (replace with database in production)
+users_db = {}
+referrals_db = {}
+investments_db = {}
+
+# Bot Configuration
+BOT_TOKEN = "YOUR_BOT_TOKEN_HERE"  # Get from @BotFather
+WEB_APP_URL = "YOUR_WEB_APP_URL_HERE"  # Deploy the HTML to a web server and add URL here
+CRYPTO_API = "https://api.coingecko.com/api/v3"
+
+# Admin user IDs (replace with your Telegram user ID)
+ADMIN_IDS = [123456789]  # Add your Telegram user ID here
+
+def is_admin(user_id):
+    """Check if user is admin"""
+    return user_id in ADMIN_IDS
+
+class TradingSignal:
+    def __init__(self, coin, action, entry_price, target, stop_loss, confidence):
+        self.coin = coin
+        self.action = action
+        self.entry_price = entry_price
+        self.target = target
+        self.stop_loss = stop_loss
+        self.confidence = confidence
+        self.timestamp = datetime.now()
+
+def get_crypto_price(coin_id):
+    """Fetch current crypto price from CoinGecko API"""
+    try:
+        url = f"{CRYPTO_API}/simple/price"
+        params = {'ids': coin_id, 'vs_currencies': 'usd', 'include_24hr_change': 'true'}
+        response = requests.get(url, params=params)
+        data = response.json()
+        return data[coin_id]
+    except Exception as e:
+        logger.error(f"Error fetching price: {e}")
+        return None
+
+def analyze_market(coin_id):
+    """Simple technical analysis for signal generation"""
+    price_data = get_crypto_price(coin_id)
+    if not price_data:
+        return None
+    
+    current_price = price_data['usd']
+    change_24h = price_data.get('usd_24h_change', 0)
+    
+    if change_24h > 3:
+        action = "🟢 BUY"
+        confidence = min(int(abs(change_24h) * 15), 95)
+        target = current_price * 1.08
+        stop_loss = current_price * 0.95
+    elif change_24h < -3:
+        action = "🔴 SELL"
+        confidence = min(int(abs(change_24h) * 15), 95)
+        target = current_price * 0.92
+        stop_loss = current_price * 1.05
+    else:
+        return None
+    
+    return TradingSignal(coin_id, action, current_price, target, stop_loss, confidence)
+
+def format_signal(signal):
+    """Format trading signal message"""
+    message = f"""
+🚨 <b>TRADING SIGNAL</b> 🚨
+
+💰 <b>Coin:</b> {signal.coin.upper().replace('-', ' ').title()}
+📊 <b>Action:</b> {signal.action}
+💵 <b>Entry:</b> ${signal.entry_price:,.4f}
+🎯 <b>Target:</b> ${signal.target:,.4f}
+🛑 <b>Stop Loss:</b> ${signal.stop_loss:,.4f}
+✅ <b>Confidence:</b> {signal.confidence}%
+
+⏰ {signal.timestamp.strftime('%H:%M UTC')}
+
+⚡ <i>AI POWER GANG - Trade Smart</i>
+"""
+    return message
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle /start command"""
+    user = update.effective_user
+    user_id = user.id
+    
+    # Check for referral
+    referrer_id = context.args[0] if context.args else None
+    
+    # Register new user
+    if user_id not in users_db:
+        users_db[user_id] = {
+            'username': user.username,
+            'first_name': user.first_name,
+            'joined': datetime.now(),
+            'referred_by': referrer_id,
+            'status': 'active',
+            'balance': 0,
+            'total_investment': 0
+        }
+        
+        if referrer_id and int(referrer_id) in users_db:
+            if referrer_id not in referrals_db:
+                referrals_db[referrer_id] = []
+            referrals_db[referrer_id].append(user_id)
+            # Give referral bonus
+            users_db[int(referrer_id)]['balance'] += 5
+    
+    # Welcome sequence
+    await update.message.reply_text("💎 <b>Trade Smart. Earn Big. Grow Fast</b>", parse_mode='HTML')
+    await update.message.reply_text("✅ <b>Setup Complete!</b>", parse_mode='HTML')
+    await update.message.reply_text("▰▰▰▰▰▰▰▰▰▰ 100%")
+    
+    ref_text = f"Referred by: {referrer_id}" if referrer_id else "Direct Join"
+    await update.message.reply_text(
+        f"🎉 <b>REGISTRATION SUCCESSFUL!</b> 🎉\n\n"
+        f"👤 {ref_text}\n"
+        f"💰 <b>Status:</b> Join Success",
+        parse_mode='HTML'
+    )
+    
+    await update.message.reply_text("✅ <b>Get Ready...</b>", parse_mode='HTML')
+    
+    await update.message.reply_text(
+        f"✨ <b>WELCOME TO AI POWER GANG</b> ✨\n\n"
+        f"👋 Hello {user.first_name}!\n\n"
+        f"🚀 <b>Your Journey to Financial Freedom Starts Here</b>\n"
+        f"⚡ Trade Smart. Earn Big. Grow Fast",
+        parse_mode='HTML'
+    )
+    
+    # Main menu with Web App button
+    keyboard = [
+        [InlineKeyboardButton("📱 Open Trading App", web_app=WebAppInfo(url=WEB_APP_URL))],
+        [InlineKeyboardButton("📊 Get Signals", callback_data='signals')],
+        [InlineKeyboardButton("👥 Referral Link", callback_data='referral')],
+        [InlineKeyboardButton("📈 My Stats", callback_data='stats')],
+        [InlineKeyboardButton("ℹ️ Help", callback_data='help')]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    
+    await update.message.reply_text(
+        f"👋 <b>Welcome Back, {user.first_name}!</b>\n\n"
+        f"✅ You're ready to start trading\n"
+        f"📊 Choose an option below:",
+        reply_markup=reply_markup,
+        parse_mode='HTML'
+    )
+
+async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle button callbacks"""
+    query = update.callback_query
+    await query.answer()
+    
+    user_id = query.from_user.id
+    user_data = users_db.get(user_id, {})
+    
+    if query.data == 'signals':
+        await query.message.reply_text("🔄 <b>Analyzing markets...</b>", parse_mode='HTML')
+        
+        coins = ['bitcoin', 'ethereum', 'binancecoin', 'solana', 'cardano', 'ripple']
+        signals_sent = 0
+        
+        for coin in coins:
+            signal = analyze_market(coin)
+            if signal:
+                message = format_signal(signal)
+                await query.message.reply_text(message, parse_mode='HTML')
+                signals_sent += 1
+        
+        if signals_sent == 0:
+            await query.message.reply_text(
+                "⏳ <b>No strong signals at the moment.</b>\n\n"
+                "Markets are consolidating. Check back soon! 📊",
+                parse_mode='HTML'
+            )
+    
+    elif query.data == 'referral':
+        bot_username = context.bot.username
+        referral_link = f"https://t.me/{bot_username}?start={user_id}"
+        referral_count = len(referrals_db.get(str(user_id), []))
+        
+        await query.message.reply_text(
+            f"👥 <b>YOUR REFERRAL PROGRAM</b>\n\n"
+            f"🔗 <b>Your Link:</b>\n<code>{referral_link}</code>\n\n"
+            f"📊 <b>Total Referrals:</b> {referral_count}\n"
+            f"💰 <b>Bonus:</b> $5 per referral\n\n"
+            f"Share your link and start earning! 🚀",
+            parse_mode='HTML'
+        )
+    
+    elif query.data == 'stats':
+        balance = user_data.get('balance', 0)
+        investment = user_data.get('total_investment', 0)
+        referral_count = len(referrals_db.get(str(user_id), []))
+        join_date = user_data.get('joined', datetime.now()).strftime('%Y-%m-%d')
+        
+        await query.message.reply_text(
+            f"📊 <b>YOUR STATISTICS</b>\n\n"
+            f"💰 <b>Balance:</b> ${balance:.2f}\n"
+            f"📈 <b>Total Investment:</b> ${investment:.2f}\n"
+            f"👥 <b>Referrals:</b> {referral_count}\n"
+            f"📅 <b>Joined:</b> {join_date}\n"
+            f"✅ <b>Status:</b> Active\n\n"
+            f"Keep trading and referring! 🚀",
+            parse_mode='HTML'
+        )
+    
+    elif query.data == 'help':
+        await query.message.reply_text(
+            "ℹ️ <b>HOW TO USE</b>\n\n"
+            "📱 <b>Trading App:</b> Open the mini app for full features\n"
+            "📊 <b>Signals:</b> Get automated trading alerts\n"
+            "👥 <b>Referral:</b> Earn $5 per friend\n"
+            "📈 <b>Stats:</b> View your performance\n\n"
+            "<b>Commands:</b>\n"
+            "/start - Start the bot\n"
+            "/app - Open trading app\n"
+            "/signals - Get signals\n"
+            "/invest - Make investment\n\n"
+            "⚠️ <i>Trade responsibly. Do your own research!</i>",
+            parse_mode='HTML'
+        )
+
+async def app_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Open trading app"""
+    keyboard = [[InlineKeyboardButton("📱 Open Trading App", web_app=WebAppInfo(url=WEB_APP_URL))]]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    
+    await update.message.reply_text(
+        "🚀 <b>Launch Your Trading Dashboard</b>\n\n"
+        "Click below to access your account:",
+        reply_markup=reply_markup,
+        parse_mode='HTML'
+    )
+
+async def invest_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle investment"""
+    user_id = update.effective_user.id
+    
+    if user_id not in users_db:
+        await update.message.reply_text("❌ Please /start first!")
+        return
+    
+    keyboard = [
+        [InlineKeyboardButton("$10", callback_data='invest_10')],
+        [InlineKeyboardButton("$50", callback_data='invest_50')],
+        [InlineKeyboardButton("$100", callback_data='invest_100')],
+        [InlineKeyboardButton("$500", callback_data='invest_500')]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    
+    await update.message.reply_text(
+        "💰 <b>INVESTMENT PLANS</b>\n\n"
+        "Select your investment amount:\n"
+        "• Daily ROI: 1-5%\n"
+        "• Instant withdrawal\n"
+        "• 24/7 Support",
+        reply_markup=reply_markup,
+        parse_mode='HTML'
+    )
+
+async def handle_investment(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Process investment"""
+    query = update.callback_query
+    await query.answer()
+    
+    user_id = query.from_user.id
+    amount = int(query.data.split('_')[1])
+    
+    users_db[user_id]['total_investment'] += amount
+    users_db[user_id]['balance'] += amount
+    
+    await query.message.reply_text(
+        f"✅ <b>Investment Successful!</b>\n\n"
+        f"💰 Amount: ${amount}\n"
+        f"📈 Daily ROI: 1-5%\n"
+        f"🎯 Expected Monthly: ${amount * 0.3:.2f}\n\n"
+        f"Start trading now! 🚀",
+        parse_mode='HTML'
+    )
+
+async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin: Broadcast message to all users"""
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("❌ Unauthorized")
+        return
+    
+    if not context.args:
+        await update.message.reply_text("Usage: /broadcast <message>")
+        return
+    
+    message = ' '.join(context.args)
+    success = 0
+    failed = 0
+    
+    for user_id in users_db:
+        try:
+            await context.bot.send_message(chat_id=user_id, text=message, parse_mode='HTML')
+            success += 1
+        except Exception as e:
+            failed += 1
+            logger.error(f"Failed to send to {user_id}: {e}")
+    
+    await update.message.reply_text(f"✅ Sent: {success}\n❌ Failed: {failed}")
+
+async def broadcast_signals(context: ContextTypes.DEFAULT_TYPE):
+    """Scheduled: Broadcast signals to all users"""
+    coins = ['bitcoin', 'ethereum', 'binancecoin']
+    
+    for coin in coins:
+        signal = analyze_market(coin)
+        if signal:
+            message = format_signal(signal)
+            
+            for user_id in users_db:
+                try:
+                    await context.bot.send_message(
+                        chat_id=user_id,
+                        text=message,
+                        parse_mode='HTML'
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to send to {user_id}: {e}")
+
+def main():
+    """Start the bot"""
+    application = Application.builder().token(BOT_TOKEN).build()
+    
+    # Add handlers
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("app", app_command))
+    application.add_handler(CommandHandler("invest", invest_command))
+    application.add_handler(CommandHandler("broadcast", broadcast_command))
+    application.add_handler(CallbackQueryHandler(handle_investment, pattern='^invest_'))
+    application.add_handler(CallbackQueryHandler(button_handler))
+    
+    # Schedule signal broadcasts every 4 hours
+    job_queue = application.job_queue
+    job_queue.run_repeating(broadcast_signals, interval=14400, first=10)
+    
+    logger.info("🚀 Bot started successfully!")
+    application.run_polling(allowed_updates=Update.ALL_TYPES)
+
+if __name__ == '__main__':
+    main()
